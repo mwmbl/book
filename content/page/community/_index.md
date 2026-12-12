@@ -154,7 +154,7 @@ We call this the "benchmark" script.
 
 ### Running the benchmark
 
-Run it in the directory you start your crawler from (the one with `docker-compose.yml`), with your `MWMBL_API_KEY` and `MWMBL_CONTACT_INFO` set in `.env` or your environment. Docker names its project after that directory, so running it from anywhere else won't find your running crawler.
+Run it in the directory you start your crawler from (the one with `docker-compose.yml`), with your `MWMBL_API_KEY` and `MWMBL_CONTACT_INFO` set in `.env` or your environment, and your crawler's image already pulled or built there at least once (`docker compose up -d` once, then `docker compose down`, is enough — the benchmark itself never pulls or builds, only runs what is already there). Docker names its project after that directory, so running it from anywhere else won't find your running crawler.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/mwmbl/mwmbl/main/mwmbl/crawler/benchmark.py
