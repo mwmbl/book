@@ -102,7 +102,7 @@ activity.
 
 ## Configuration Options
 
-You configure the crawler with environment variables, set in the `environment:` block of `docker-compose.yml` or, more simply, in a `.env` file beside it, which Compose substitutes into that block. Each variable is also a command-line flag; `mwmbl-crawl --help` inside the container lists them. A variable you leave out takes the default shown below.
+You configure the crawler with environment variables, set in an `.env` file. (We don't recommend editing `docker-compose.yml` as it might change from release to release.) Each variable is also a command-line flag; `mwmbl-crawl --help` inside the container lists them. A variable you leave out takes the default shown below.
 
 ### Required
 
@@ -119,7 +119,6 @@ That's all you need to start. The rest are optional.
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
-| `MWMBL_REMOTE_SERVER` | `https://api.mwmbl.org` | The Mwmbl API the crawler uploads results to (`/api/v1/crawler/results`) and reads its list of curated domains from. Only change it to point at your own development server. |
 | `MWMBL_DEVICE_NAME` | *(unset)* | The name your crawler is listed under when you have several. Unset or empty, the crawler makes up `crawler-<number>` the first time it runs and keeps it in its data volume. It never uses your machine's hostname, which often contains your name. |
 
 ### Speed and resources
@@ -128,47 +127,43 @@ These decide how much work the crawler does at once. The defaults suit a small m
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
-| `CRAWL_MAX_TASKS` | `16` | The most pages being crawled at the same moment. A page holds one of these slots from the moment the crawler picks its URL until it has been fetched and parsed, so this is the main control on how many pages per second you crawl, and on memory and open connections. Raising it helps while the crawler has idle CPU and network; past that it only adds memory use. |
-| `CRAWL_THREADS` | `8` | The threads of the crawler's async runtime, which do all the network work (connections, TLS, downloads) and the bookkeeping around the URL queue. It is **not** one thread per page: `CRAWL_MAX_TASKS` pages share these threads. Around your number of CPU cores is sensible. |
-| `BLOCKING_THREADS` | `4` | The most threads used for the CPU-heavy part: parsing the downloaded HTML into a title, an extract and links. They are separate from `CRAWL_THREADS` so a slow parse can't stall network work. |
-| `CRAWL_DELAY_SECONDS` | `0.05` | The minimum time between the crawler **starting** one fetch and starting the next, across all sites. It caps how fast new fetches begin at one per delay (20 a second by default) however large `CRAWL_MAX_TASKS` is. `0` removes the cap. It is not a politeness setting: see below for what is. |
-| `SUBMIT_MAX_TASKS` | `4` | How many batches of results can be uploading at once. Crawled pages wait in a queue and go up 50 at a time. If uploads can't keep up, the queue holds the newest 2,000 pages and drops the oldest. |
+| `CRAWL_MAX_TASKS` | `16` | The maximum number of pages to crawl at once. This is the main control on how many pages per second you crawl, and on memory and open connections. Raising it helps while the crawler has idle CPU and network; past that, it only adds memory use. |
+| `CRAWL_THREADS` | `8` | The threads of the crawler's async runtime, which do all the network work (connections, TLS, downloads) and the bookkeeping around the URL queue. `CRAWL_MAX_TASKS` share these threads. Around your number of CPU cores is sensible. |
+| `BLOCKING_THREADS` | `4` | The maximum number of threads used for the CPU-heavy part: parsing the downloaded HTML into a title, an extract and links. They are separate from `CRAWL_THREADS` so a slow parse can't stall network work. |
+| `CRAWL_DELAY_SECONDS` | `0.05` | The minimum time between the crawler **starting** one fetch and starting the next, across all sites. We suggest you leave this one out, so we can slow down all crawlers if the server has issues. |
+| `SUBMIT_MAX_TASKS` | `4` | How many batches of results can be uploading at once. Crawled pages wait in a queue and go up 50 at a time. If uploads can't keep up, the queue holds the best 2,000 pages and drops the oldest. |
 
 ### Politeness is not configurable
 
-Nothing above lets you crawl a site harder than it asks. Whatever you set, the crawler:
+Mwmbl respects the de-facto standard of what should and shouldn't be crawled, `robots.txt`. Nothing above lets you crawl a site harder than it asks. Regardless of settings, the crawler:
 
 - reads `robots.txt` before the first page of a site, and skips anything it disallows;
 - fetches from only one URL on a domain at a time, and then leaves the domain alone for the `Crawl-delay` its `robots.txt` asks for, or 5 seconds if it doesn't say;
 - backs a domain off for a minute after it answers with an error, doubling each time it happens again, up to six hours;
 - only fetches public internet addresses, never your local network.
 
-That is why a high `CRAWL_MAX_TASKS` doesn't hit any one site harder: the extra slots go to *other* sites.
-
-### Set by the Docker image
-
-| Variable | What it does |
-|----------|--------------|
-| `HOME` | Where the data directory `.mwmbl` is. The image sets it to `/home/mwmbl`; leave it alone. |
+A high `CRAWL_MAX_TASKS` doesn't hit any one site harder: the extra slots go to *other* sites.(This may trigger more of CloudFlare/etc. DDoS protections, meaning more prompts to verify you're a human.)
 
 ---
 
 ## Tuning Speed
 
-The best `CRAWL_MAX_TASKS`, `CRAWL_THREADS` and `BLOCKING_THREADS` depend on your CPU, RAM and connection. Mwmbl ships a script that finds them for you by trying values on your own crawler.
+The best `CRAWL_MAX_TASKS`, `CRAWL_THREADS` and `BLOCKING_THREADS` depend on your CPU, RAM and connection. Mwmbl ships a script that finds them for you by experimentally trying different values on your own crawler.
+
+We call this the "benchmark" script.
 
 ### Running the benchmark
 
-Run it in the directory you start your crawler from (the one with `docker-compose.yml`), with your `MWMBL_API_KEY` and `MWMBL_CONTACT_INFO` set in `.env` or your environment. Compose names its project after that directory, so running it from anywhere else won't find your running crawler.
+Run it in the directory you start your crawler from (the one with `docker-compose.yml`), with your `MWMBL_API_KEY` and `MWMBL_CONTACT_INFO` set in `.env` or your environment. Docker names its project after that directory, so running it from anywhere else won't find your running crawler.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/mwmbl/mwmbl/main/mwmbl/crawler/benchmark.py
 python3 benchmark.py
 ```
 
-From a checkout of the repository, `make optimize` does the same. It needs only Docker and `python3` 3.9 or later, which Linux and macOS already have; nothing is installed or built. Read the script before you run it if you like: it is one file. If your user can't use `docker` without `sudo`, run it with `sudo python3 benchmark.py`.
+From a checkout of the repository, `make optimize` does the same thing. It needs only Docker and `python3` 3.9 or later, which Linux and macOS already have; nothing is installed or built. Read the script before you run it if you like: it is one file. If your user can't use `docker` without `sudo`, run it with `sudo python3 benchmark.py`.
 
-It takes **up to about 100 minutes**, so run it when you don't mind your crawler being down for part of the time. Whether it finishes, fails or you interrupt it with Ctrl+C, your crawler is put back running with all the settings it had before.
+It takes **up to about two hours minutes**, so run it when you don't mind your crawler being down for part of the time, and when your network isn't heavily used. Whether it finishes, fails or you interrupt it with Ctrl+C, your crawler is put back running with all the settings it had before.
 
 ### What it does
 
@@ -178,7 +173,7 @@ It tunes one setting at a time, in this order, starting from the crawler's defau
 2. `CRAWL_THREADS`: 2, 4, 8, 16
 3. `BLOCKING_THREADS`: 1, 2, 4, 8
 
-While it sweeps one setting, the others are held at the best values found so far. This takes about a dozen runs where trying every combination would take hundreds. For each value it stops your crawler, starts it with the settings, waits out a 2 minute warmup, then counts for 5 minutes. The score is **pages per minute**: the pages the crawler kept, counted from the `crawled` lines in its logs. Nothing is read from the Mwmbl server.
+While it sweeps one setting, the others are held at the best values found so far. This tries around 12 out of 100 possible combinations. For each value it stops your crawler, starts it with the settings, waits out a 2 minute warmup, then counts for 5 minutes. The score is **pages per minute**: the pages the crawler kept, counted from the `crawled` lines in its logs. Nothing is read from the Mwmbl server.
 
 If two values score within 5% of each other, the smaller one wins, since it uses less memory and CPU for the same work. At the end it prints every run ranked and a `RECOMMENDED` block:
 
@@ -189,11 +184,11 @@ CRAWL_THREADS=4
 BLOCKING_THREADS=2
 ```
 
-Put those in your `.env` (or the `environment:` block of `docker-compose.yml`) and run `docker compose up -d`.
+Put those in your `.env` file and run `docker compose up -d`.
 
 It leaves `CRAWL_DELAY_SECONDS` and `SUBMIT_MAX_TASKS` as your crawler has them. This matters for the first sweep: the delay caps how fast fetches can *start*, and at the default of `0.05` that is 20 a second, so big values of `CRAWL_MAX_TASKS` can't help. If the biggest value of `CRAWL_MAX_TASKS` wins, lower or zero `CRAWL_DELAY_SECONDS` in your `.env` and run it again. The politeness limits (`robots.txt`, one request at a time per site) apply throughout and are not affected.
 
-### Choosing your own values
+### Choosing your own benchmark values
 
 Each setting has a flag listing the values to try, and `--warmup` and `--duration` change the timings:
 
@@ -207,7 +202,7 @@ make optimize ARGS='--tasks 32,64,128 --duration 3m'
 
 ### Reading the results
 
-- One short run per value is noisy, so differences under about 10% mean little.
+- One short run per value is a lot of text, so differences under about 10% mean little.
 - If the largest value you tried won, try larger ones.
 - It counts pages kept, not whether they were new, so treat the winner as the most your machine can usefully do. Stay within what your connection and the sites you crawl can bear.
 - A value that fails (the crawler exits, or keeps no pages) is listed as `FAILED` and never chosen. Check `docker compose logs mwmbl-crawler`.
