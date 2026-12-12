@@ -155,7 +155,66 @@ That is why a high `CRAWL_MAX_TASKS` doesn't hit any one site harder: the extra 
 
 ## Tuning Speed
 
-The best `CRAWL_MAX_TASKS`, `CRAWL_THREADS` and `BLOCKING_THREADS` depend on your CPU, RAM and connection. For now, watch the crawler's output:
+The best `CRAWL_MAX_TASKS`, `CRAWL_THREADS` and `BLOCKING_THREADS` depend on your CPU, RAM and connection. Mwmbl ships a script that finds them for you by trying values on your own crawler.
+
+### Running the benchmark
+
+Run it in the directory you start your crawler from (the one with `docker-compose.yml`), with your `MWMBL_API_KEY` and `MWMBL_CONTACT_INFO` set in `.env` or your environment. Compose names its project after that directory, so running it from anywhere else won't find your running crawler.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/mwmbl/mwmbl/main/mwmbl/crawler/benchmark.py
+python3 benchmark.py
+```
+
+From a checkout of the repository, `make optimize` does the same. It needs only Docker and `python3` 3.9 or later, which Linux and macOS already have; nothing is installed or built. Read the script before you run it if you like: it is one file. If your user can't use `docker` without `sudo`, run it with `sudo python3 benchmark.py`.
+
+It takes **up to about 100 minutes**, so run it when you don't mind your crawler being down for part of the time. Whether it finishes, fails or you interrupt it with Ctrl+C, your crawler is put back running with all the settings it had before.
+
+### What it does
+
+It tunes one setting at a time, in this order, starting from the crawler's defaults:
+
+1. `CRAWL_MAX_TASKS`: 8, 16, 32, 64, 128, 256
+2. `CRAWL_THREADS`: 2, 4, 8, 16
+3. `BLOCKING_THREADS`: 1, 2, 4, 8
+
+While it sweeps one setting, the others are held at the best values found so far. This takes about a dozen runs where trying every combination would take hundreds. For each value it stops your crawler, starts it with the settings, waits out a 2 minute warmup, then counts for 5 minutes. The score is **pages per minute**: the pages the crawler kept, counted from the `crawled` lines in its logs. Nothing is read from the Mwmbl server.
+
+If two values score within 5% of each other, the smaller one wins, since it uses less memory and CPU for the same work. At the end it prints every run ranked and a `RECOMMENDED` block:
+
+```
+RECOMMENDED
+CRAWL_MAX_TASKS=64
+CRAWL_THREADS=4
+BLOCKING_THREADS=2
+```
+
+Put those in your `.env` (or the `environment:` block of `docker-compose.yml`) and run `docker compose up -d`.
+
+It leaves `CRAWL_DELAY_SECONDS` and `SUBMIT_MAX_TASKS` as your crawler has them. This matters for the first sweep: the delay caps how fast fetches can *start*, and at the default of `0.05` that is 20 a second, so big values of `CRAWL_MAX_TASKS` can't help. If the biggest value of `CRAWL_MAX_TASKS` wins, lower or zero `CRAWL_DELAY_SECONDS` in your `.env` and run it again. The politeness limits (`robots.txt`, one request at a time per site) apply throughout and are not affected.
+
+### Choosing your own values
+
+Each setting has a flag listing the values to try, and `--warmup` and `--duration` change the timings:
+
+```bash
+python3 benchmark.py --tasks 32,64,128 --threads 4,8 --blocking-threads 2,4 --duration 3m
+# or, from a checkout:
+make optimize ARGS='--tasks 32,64,128 --duration 3m'
+```
+
+`python3 benchmark.py --help` lists them all. Use `--compose-file` if your `docker-compose.yml` is somewhere else.
+
+### Reading the results
+
+- One short run per value is noisy, so differences under about 10% mean little.
+- If the largest value you tried won, try larger ones.
+- It counts pages kept, not whether they were new, so treat the winner as the most your machine can usefully do. Stay within what your connection and the sites you crawl can bear.
+- A value that fails (the crawler exits, or keeps no pages) is listed as `FAILED` and never chosen. Check `docker compose logs mwmbl-crawler`.
+
+### Watching by hand
+
+You can also read the crawler's output yourself:
 
 ```bash
 docker compose logs -f mwmbl-crawler
