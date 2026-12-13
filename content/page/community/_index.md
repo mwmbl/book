@@ -37,7 +37,7 @@ If you'd like to help in any way, just get in touch and let us know.
 
 # Running the Mwmbl Crawler with Docker Compose
 
-You can easily run the Mwmbl crawler on your own server using Docker Compose. This setup includes both the crawler and a Redis instance for task coordination and state management.
+You can easily run the Mwmbl crawler on your own server using Docker Compose. The crawler is a single Rust program: it picks pages to fetch, obeys each site's `robots.txt`, parses what it fetches, and uploads the results to the Mwmbl API in batches. It needs no database or other service beside it.
 
 
 ## API Key
@@ -95,106 +95,139 @@ activity.
 
    This will:
    - Build the crawler using `Dockerfile.crawler`
-   - Start the crawler and a Redis instance
-   - Persist crawler data in a volume (`~/.mwmbl` inside the container)
-   - Persist Redis data in a separate volume
+   - Start the crawler
+   - Persist crawler data in a volume (`/home/mwmbl/.mwmbl` inside the container)
 
 ---
 
 ## Configuration Options
 
-You can configure the crawler via environment variables in the `docker-compose.yml` file or `.env` file:
+You configure the crawler with environment variables, set in an `.env` file. (We don't recommend editing `docker-compose.yml` as it might change from release to release.) Each variable is also a command-line flag; `mwmbl-crawl --help` inside the container lists them. A variable you leave out takes the default shown below.
 
-- `MWMBL_API_KEY` – **Required**: Your API key.
-- `MWMBL_CONTACT_INFO` – **Required**: An email address or URL site owners can use to reach you.
+### Required
 
-That's all you need to start. You can tweak some other variables to alter the performance of your crawler; see below for more info.
+The crawler refuses to start without these.
+
+| Variable | What it does |
+|----------|--------------|
+| `MWMBL_API_KEY` | Your API key. Sent with every batch of results you upload, so Mwmbl can record the pages against your account. |
+| `MWMBL_CONTACT_INFO` | An email address or URL for the administrators of the sites you crawl. It goes into the `User-Agent` of **every page fetch** (`mwmbl-crawler/<version> (https://github.com/mwmbl/mwmbl/ contact <this>)`), so anyone reading a site's logs can reach you if the crawler causes trouble. Use something you're happy to have public. |
+
+That's all you need to start. The rest are optional.
+
+### Where it talks to and who it is
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `MWMBL_DEVICE_NAME` | *(unset)* | The name your crawler is listed under when you have several. Unset or empty, the crawler makes up `crawler-<number>` the first time it runs and keeps it in its data volume. It never uses your machine's hostname, which often contains your name. |
+
+### Speed and resources
+
+These decide how much work the crawler does at once. The defaults suit a small machine; the next section says how to find better values for yours.
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `CRAWL_MAX_TASKS` | `16` | The maximum number of pages to crawl at once. This is the main control on how many pages per second you crawl, and on memory and open connections. Raising it helps while the crawler has idle CPU and network; past that, it only adds memory use. |
+| `CRAWL_THREADS` | `8` | The threads of the crawler's async runtime, which do all the network work (connections, TLS, downloads) and the bookkeeping around the URL queue. `CRAWL_MAX_TASKS` share these threads. Around your number of CPU cores is sensible. |
+| `BLOCKING_THREADS` | `4` | The maximum number of threads used for the CPU-heavy part: parsing the downloaded HTML into a title, an extract and links. They are separate from `CRAWL_THREADS` so a slow parse can't stall network work. |
+| `CRAWL_DELAY_SECONDS` | `0.05` | The minimum time between the crawler **starting** one fetch and starting the next, across all sites. We suggest you leave this one out, so we can slow down all crawlers if the server has issues. |
+| `SUBMIT_MAX_TASKS` | `4` | How many batches of results can be uploading at once. Crawled pages wait in a queue and go up 50 at a time. If uploads can't keep up, the queue holds the best 2,000 pages and drops the oldest. |
+
+### Politeness is not configurable
+
+Mwmbl respects the de-facto standard of what should and shouldn't be crawled, `robots.txt`. Nothing above lets you crawl a site harder than it asks. Regardless of settings, the crawler:
+
+- reads `robots.txt` before the first page of a site, and skips anything it disallows;
+- fetches from only one URL on a domain at a time, and then leaves the domain alone for the `Crawl-delay` its `robots.txt` asks for, or 5 seconds if it doesn't say;
+- backs a domain off for a minute after it answers with an error, doubling each time it happens again, up to six hours;
+- only fetches public internet addresses, never your local network.
+
+A high `CRAWL_MAX_TASKS` doesn't hit any one site harder: the extra slots go to *other* sites.(This may trigger more of CloudFlare/etc. DDoS protections, meaning more prompts to verify you're a human.)
 
 ---
 
-## Optimizing on First Run
+## Tuning Speed
 
-**Note:** You can skip this section for now. The new Rust-based crawler doesn't work with these instructions.
+The best `CRAWL_MAX_TASKS`, `CRAWL_THREADS` and `BLOCKING_THREADS` depend on your CPU, RAM and connection. Mwmbl ships a script that finds them for you by experimentally trying different values on your own crawler.
 
-The best `CRAWLER_WORKERS` and `CRAWL_THREADS` depend on your CPU, RAM and connection. After your crawler is running for the first time, run the benchmark in the directory you start it from:
+We call this the "benchmark" script.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/mwmbl/mwmbl/main/deploy/crawler/benchmark.sh | sh
-```
+### Running the benchmark
 
-It needs nothing beyond what the crawler needs, plus `python3` 3.9 or later, which Linux and macOS
-already have: nothing is installed or built. The script downloads the benchmark and runs it. If you
-run `docker` with `sudo`, pipe it to `sudo sh` instead. If your user is not in the `docker` group, the
-script stops and tells you how to add it (`sudo usermod -aG docker $USER`, then log out and back in).
-To pass flags, put them after `sh -s --`:
+Run it in the directory you start your crawler from (the one with `docker-compose.yml`), with your `MWMBL_API_KEY` and `MWMBL_CONTACT_INFO` set in `.env` or your environment, and your crawler's image already pulled or built there at least once (`docker compose up -d` once, then `docker compose down`, is enough — the benchmark itself never pulls or builds, only runs what is already there). Docker names its project after that directory, so running it from anywhere else won't find your running crawler.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mwmbl/mwmbl/main/deploy/crawler/benchmark.sh | sh -s -- --processes 1,2,4
+curl -fsSLO https://raw.githubusercontent.com/mwmbl/mwmbl/main/mwmbl/crawler/benchmark.py
+python3 benchmark.py
 ```
 
-From a checkout of the repository, `./deploy/crawler/benchmark.sh` runs the copy in the checkout, and `make optimize` is the same thing (as are `make crawler` and
-`python3 -m mwmbl.crawler.benchmark`). To read the script before running it, download it first:
+From a checkout of the repository, `make optimize` does the same thing. It needs only Docker and `python3` 3.9 or later, which Linux and macOS already have; nothing is installed or built. Read the script before you run it if you like: it is one file. If your user can't use `docker` without `sudo`, run it with `sudo python3 benchmark.py`.
+
+It takes **up to about two hours minutes**, so run it when you don't mind your crawler being down for part of the time, and when your network isn't heavily used. Whether it finishes, fails or you interrupt it with Ctrl+C, your crawler is put back running with all the settings it had before.
+
+### What it does
+
+It tunes one setting at a time, in this order, starting from the crawler's defaults:
+
+1. `CRAWL_MAX_TASKS`: 8, 16, 32, 64, 128, 256
+2. `CRAWL_THREADS`: 2, 4, 8, 16
+3. `BLOCKING_THREADS`: 1, 2, 4, 8
+
+While it sweeps one setting, the others are held at the best values found so far. This tries around 12 out of 100 possible combinations. For each value it stops your crawler, starts it with the settings, waits out a 2 minute warmup, then counts for 5 minutes. The score is **pages per minute**: the pages the crawler kept, counted from the `crawled` lines in its logs. Nothing is read from the Mwmbl server.
+
+If two values score within 5% of each other, the smaller one wins, since it uses less memory and CPU for the same work. At the end it prints every run ranked and a `RECOMMENDED` block:
+
+```
+RECOMMENDED
+CRAWL_MAX_TASKS=64
+CRAWL_THREADS=4
+BLOCKING_THREADS=2
+```
+
+Put those in your `.env` file and run `docker compose up -d`.
+
+It leaves `CRAWL_DELAY_SECONDS` and `SUBMIT_MAX_TASKS` as your crawler has them. This matters for the first sweep: the delay caps how fast fetches can *start*, and at the default of `0.05` that is 20 a second, so big values of `CRAWL_MAX_TASKS` can't help. If the biggest value of `CRAWL_MAX_TASKS` wins, lower or zero `CRAWL_DELAY_SECONDS` in your `.env` and run it again. The politeness limits (`robots.txt`, one request at a time per site) apply throughout and are not affected.
+
+### Choosing your own benchmark values
+
+Each setting has a flag listing the values to try, and `--warmup` and `--duration` change the timings:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mwmbl/mwmbl/main/deploy/crawler/benchmark.sh
-less benchmark.sh
-sh benchmark.sh
+python3 benchmark.py --tasks 32,64,128 --threads 4,8 --blocking-threads 2,4 --duration 3m
+# or, from a checkout:
+make optimize ARGS='--tasks 32,64,128 --duration 3m'
 ```
 
-If you run the crawler from source instead of Docker Compose, use the process runner from a checkout
-that already runs your crawler (the crawler needs its Rust extension, so `pip3` alone is not enough):
+`python3 benchmark.py --help` lists them all. Use `--compose-file` if your `docker-compose.yml` is somewhere else.
+
+### Reading the results
+
+- One short run per value is a lot of text, so differences under about 10% mean little.
+- If the largest value you tried won, try larger ones.
+- It counts pages kept, not whether they were new, so treat the winner as the most your machine can usefully do. Stay within what your connection and the sites you crawl can bear.
+- A value that fails (the crawler exits, or keeps no pages) is listed as `FAILED` and never chosen. Check `docker compose logs mwmbl-crawler`.
+
+### Watching by hand
+
+You can also read the crawler's output yourself:
 
 ```bash
-uv run mwmbl benchmark --runner process
+docker compose logs -f mwmbl-crawler
 ```
 
-With another Python, `pip3 install -r deploy/crawler/benchmark-requirements.txt` first, then
-`python3 -m mwmbl.crawler.benchmark --runner process`, run from the checkout.
-
-It takes 15 to 20 minutes. Nothing needs exporting: Docker Compose reads the `.env` beside `docker-compose.yml`
-as it does for the crawler (or the file given with `--env-file`), and the benchmark needs no API key.
-
-For each combination it stops your crawler, restarts it with `CRAWLER_WORKERS` and `CRAWL_THREADS` set,
-waits out a 10 second warmup, measures for 30 seconds, and stops it again. It scores each combination by
-**fetches per minute**, read from the crawler's own Redis counter. It ends with a ranked table and the
-winner, and whether it finishes, fails or is interrupted with Ctrl+C, your crawler is put back with the
-settings it had before.
-
-It tries every combination of 1 to 5 processes and 10, 25, 50 and 100 threads. To choose your own, pass flags:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/mwmbl/mwmbl/main/deploy/crawler/benchmark.sh | sh -s -- --processes 1,2,4 --threads 25,50,100 --duration 60s
-```
-
-or, from a checkout:
-
-```bash
-make optimize ARGS='--processes 1,2,4 --threads 25,50,100 --duration 60s'
-```
-
-Combinations whose estimated memory exceeds your machine's RAM are skipped (`--no-memory-check` runs them
-anyway). Results are appended to `benchmark-results-fetches-<date>.csv`.
-
-When it finishes, set the winning values in your `.env` or `docker-compose.yml` and run
-`docker compose up -d`. Some things to keep in mind:
-
-- Each combination runs once for only seconds, so differences under about 10% are noise. When two are
-  close, choose the one with fewer processes and threads.
-- It counts every URL fetched, not how many were new or worth indexing, and more threads always fetch
-  more. Treat the winner as the most your machine can usefully do, not a target to exceed: check the
-  crawler's logs for refusals, and stay within what the sites you crawl and your connection can bear.
-- Compose names its project after the directory, so run it from the directory your crawler was started from.
+Each page it keeps prints a line like `speed: 37/s | queue 23 | crawled https://example.com/page`. `speed` is the average pages per second since the crawler started, and `queue` is how many crawled pages are waiting to be uploaded; it fills to 50, then a batch goes. If `queue` climbs well past 50, uploads can't keep up (raise `SUBMIT_MAX_TASKS`, or check your connection). If `docker stats` shows spare CPU and `speed` is low, raise `CRAWL_MAX_TASKS`.
 
 ---
 
 ## Data Persistence
 
-Both services store data in named Docker volumes:
+The crawler keeps its data in a named Docker volume mapped to `/home/mwmbl/.mwmbl` inside the container. It holds:
 
-- **Crawler data**: Persisted in a volume mapped to `~/.mwmbl` inside the container.
-- **Redis data**: Persisted in a volume mapped to `/data` inside the Redis container.
+- `crawl-bloom-v2`: a [Bloom filter](https://en.wikipedia.org/wiki/Bloom_filter) of the URLs the crawler has seen, and which domains link to which. It is how the crawler avoids fetching the same page again and finds new domains. It is held in memory and saved every 5 minutes, and it is hundreds of megabytes (a few days in, one crawler's was 470MB), so budget RAM for it. When it gets too full to be accurate it is wiped and starts again.
+- `device-name`: the name your crawler reports (see `MWMBL_DEVICE_NAME`).
+- `indexing.health`: touched whenever a batch of results is uploaded. The container's health check reports it unhealthy if that has not happened for 10 minutes.
 
-These volumes ensure that data is **retained between restarts and upgrades**.
+The volume **retains your data between restarts and upgrades**. Without it the crawler would forget every URL it has seen and start from scratch.
 
 ---
 
@@ -206,7 +239,7 @@ Stop the services without removing data:
 docker-compose down
 ```
 
-Stop and **remove all data** (crawler + Redis):
+Stop and **remove all data** (the crawler's volume):
 
 ```bash
 docker-compose down -v
@@ -326,14 +359,9 @@ MWMBL_CONTACT_INFO=yourname@example.com (Mwmbl Crawler Operator)
 
 > **Note**: To get an API key, log in at [mwmbl.org](https://mwmbl.org) and go to **Account → Create API key**. The key is shown only once, so copy it straight away.
 
-**The Docker Compose File:**
+**Performance settings:**
 
-Add the following `.env` -- optimized for the CAX11 (2 CPUs, 4GB RAM) hardware (or any similar hardware):
-
-```
-CRAWLER_WORKERS=2
-CRAWL_THREADS=50
-```
+The defaults are modest enough for the CAX11. To tune them for your machine, see [Tuning Speed](#tuning-speed).
 
 **Launch the Crawler:**
 
